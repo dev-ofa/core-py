@@ -8,12 +8,20 @@ from typing import Any, Generic, Protocol, TypeVar, cast, get_type_hints, runtim
 from core_py import context, data
 from core_py import model as model_mod
 from core_py._async import collect_async_iterable, maybe_await
+from core_py.model._typing import IdT
+from core_py.model.errors import (
+    MissingAppIDContextError,
+    MissingTenantIDContextError,
+    MissingUserContextError,
+)
 from core_py.model.mongox.codec import (
     decode_document,
     field_bson_meta,
+    generic_typevar_map,
     get_id,
     is_duplicate_error,
     parse_bson_meta,
+    resolve_field_type,
     to_bson_value,
     to_document,
 )
@@ -30,9 +38,7 @@ from core_py.model.mongox.query import (
     parse_feed_token,
     sort_conf,
 )
-from core_py.model.snowflake_id import SnowflakeID
 
-P = TypeVar("P", str, int, SnowflakeID)
 T = TypeVar("T")
 
 
@@ -51,85 +57,77 @@ class _DeleteResultLike(Protocol):
 
 @runtime_checkable
 class _CreatorAuditLike(Protocol):
-    def set_creator(self, user: str) -> None:
-        ...
+    def set_creator(self, user: str) -> None: ...
 
 
 @runtime_checkable
 class _CreatorInfoLike(Protocol):
-    def get_creator_info(self) -> tuple[Any, Any]:
-        ...
+    def get_creator_info(self) -> tuple[Any, Any]: ...
 
 
 @runtime_checkable
 class _UpdaterAuditLike(Protocol):
-    def set_updater(self, user: str) -> None:
-        ...
+    def set_updater(self, user: str) -> None: ...
 
 
 @runtime_checkable
 class _DeleterAuditLike(Protocol):
-    def set_deleter(self, user: str) -> None:
-        ...
+    def set_deleter(self, user: str) -> None: ...
 
 
 @runtime_checkable
 class _TenantAuditLike(Protocol):
-    def set_tenant_id(self, id_: str) -> None:
-        ...
+    def set_tenant_id(self, id_: str) -> None: ...
 
-    def set_app_id(self, id_: str) -> None:
-        ...
+    def set_app_id(self, id_: str) -> None: ...
 
 
 class CollectionLike(Protocol):
     """Collection operations required by CollectionRepository."""
 
-    def find(self, filter_: dict[str, Any], **find_opts: Any) -> Iterable[dict[str, Any]] | Any:
-        ...
+    def find(
+        self,
+        filter_: dict[str, Any],
+        /,
+        **find_opts: Any,
+    ) -> Iterable[dict[str, Any]] | Any: ...
 
-    def find_one(self, filter_: dict[str, Any]) -> dict[str, Any] | None | Any:
-        ...
+    def find_one(self, filter_: dict[str, Any], /) -> dict[str, Any] | None | Any: ...
 
-    def count_documents(self, filter_: dict[str, Any]) -> int | Any:
-        ...
+    def count_documents(self, filter_: dict[str, Any], /) -> int | Any: ...
 
-    def insert_one(self, doc: dict[str, Any]) -> Any:
-        ...
+    def insert_one(self, doc: dict[str, Any], /) -> Any: ...
 
-    def insert_many(self, docs: list[dict[str, Any]]) -> Any:
-        ...
+    def insert_many(self, docs: list[dict[str, Any]], /) -> Any: ...
 
     def replace_one(
         self,
         filter_: dict[str, Any],
         doc: dict[str, Any],
+        /,
         upsert: bool = False,
-    ) -> _ReplaceResultLike | Any:
-        ...
+    ) -> _ReplaceResultLike | Any: ...
 
     def update_one(
         self,
         filter_: dict[str, Any],
         update: dict[str, Any],
-    ) -> _UpdateResultLike | Any:
-        ...
+        /,
+    ) -> _UpdateResultLike | Any: ...
 
     def update_many(
         self,
         filter_: dict[str, Any],
         update: dict[str, Any],
-    ) -> _UpdateResultLike | Any:
-        ...
+        /,
+    ) -> _UpdateResultLike | Any: ...
 
-    def delete_one(self, filter_: dict[str, Any]) -> _DeleteResultLike | Any:
-        ...
+    def delete_one(self, filter_: dict[str, Any], /) -> _DeleteResultLike | Any: ...
 
-    def delete_many(self, filter_: dict[str, Any]) -> _DeleteResultLike | Any:
-        ...
+    def delete_many(self, filter_: dict[str, Any], /) -> _DeleteResultLike | Any: ...
 
 
-class CollectionRepository(Generic[P, T]):
+class CollectionRepository(Generic[IdT, T]):
     def __init__(self, collection: CollectionLike, entity_type: type[T] | None = None) -> None:
         if collection is None:
             raise data.new_validation_error("collection should not be empty")
@@ -138,7 +136,7 @@ class CollectionRepository(Generic[P, T]):
         self._id_key = "_id"
         self._opt = model_mod.RepoOpt()
 
-    def with_repo_opt(self, opt: model_mod.RepoOpt | None) -> CollectionRepository[P, T]:
+    def with_repo_opt(self, opt: model_mod.RepoOpt | None) -> CollectionRepository[IdT, T]:
         self._opt = opt or model_mod.RepoOpt()
         return self
 
@@ -182,7 +180,8 @@ class CollectionRepository(Generic[P, T]):
         filter_ = self._inject_cond(input_.filter)
         page_size, _, page_token = 0, 0, ""
         if input_.pager is not None:
-            page_size, _, page_token = input_.pager.get_page_info()
+            page_size = input_.pager.page_size
+            page_token = input_.pager.page_token
         if page_size <= 0:
             page_size = 20
 
@@ -205,10 +204,7 @@ class CollectionRepository(Generic[P, T]):
 
         cursor = await maybe_await(self._collection.find(filter_, **find_opts))
         docs = await collect_async_iterable(cursor)
-        rows = [
-            cast(T, decode_document(self._entity_type, doc, self._id_key))
-            for doc in docs
-        ]
+        rows = [cast(T, decode_document(self._entity_type, doc, self._id_key)) for doc in docs]
         next_page_token = ""
         if len(rows) > page_size:
             rows = rows[:page_size]
@@ -227,13 +223,13 @@ class CollectionRepository(Generic[P, T]):
             return _dataclass_field_type(self._entity_type, "id")
         return _bson_field_type(self._entity_type, cursor_field)
 
-    async def get(self, id_: P) -> T:
+    async def get(self, id_: IdT) -> T:
         return await self.get_by_filter({self._id_key: id_})
 
     async def get_by_filter(self, filter_: dict[str, Any]) -> T:
         injected = self._inject_cond(filter_)
         opt = self.get_merged_repo_opt()
-        attempts = 3 if opt.try_fix_sync_delay == model_mod.FIXED_STRATEGY_BACKOFF else 1
+        attempts = 3 if opt.try_fix_sync_delay is model_mod.FixedStrategy.BACKOFF else 1
         last_err: Exception | None = None
         for idx in range(attempts):
             doc = await maybe_await(self._collection.find_one(injected))
@@ -284,7 +280,7 @@ class CollectionRepository(Generic[P, T]):
         if self._supports_update_audit():
             user, ok = context.get_operator()
             if not ok:
-                raise data.new_validate_error("there is no user in context")
+                raise MissingUserContextError()
             payload["updated_by"] = user
             payload["updated_at"] = model_mod._now()
 
@@ -303,9 +299,9 @@ class CollectionRepository(Generic[P, T]):
             )
 
     async def delete(self, doc: T) -> None:
-        has_delete_audit, _ = model_mod.delete_audit(doc)
+        has_delete_audit = model_mod.delete_audit(doc)
         opt = self.get_merged_repo_opt()
-        if has_delete_audit and opt.soft_delete != model_mod.SOFT_DELETE_DISABLE:
+        if has_delete_audit and opt.soft_delete is not model_mod.SoftDelete.DISABLE:
             await self.update(doc)
             return
 
@@ -332,21 +328,21 @@ class CollectionRepository(Generic[P, T]):
         for doc in docs:
             await self.update(doc)
 
-    async def batch_delete(self, docs: list[T]) -> tuple[int, None]:
+    async def batch_delete(self, docs: list[T]) -> int:
         return await self.batch_delete_by_ids([get_id(doc) for doc in docs])
 
-    async def batch_delete_by_ids(self, ids: list[P]) -> tuple[int, None]:
+    async def batch_delete_by_ids(self, ids: list[IdT]) -> int:
         if not ids:
-            return 0, None
+            return 0
         return await self.batch_delete_by_filter({self._id_key: {"$in": ids}})
 
-    async def batch_delete_by_filter(self, filter_: dict[str, Any]) -> tuple[int, None]:
+    async def batch_delete_by_filter(self, filter_: dict[str, Any]) -> int:
         injected = self._inject_cond(filter_)
         opt = self.get_merged_repo_opt()
-        if self._supports_delete_audit() and opt.soft_delete != model_mod.SOFT_DELETE_DISABLE:
+        if self._supports_delete_audit() and opt.soft_delete is not model_mod.SoftDelete.DISABLE:
             user, ok = context.get_operator()
             if not ok:
-                raise data.new_validate_error("there is no user")
+                raise MissingUserContextError()
             result = await maybe_await(
                 self._collection.update_many(
                     injected,
@@ -356,13 +352,13 @@ class CollectionRepository(Generic[P, T]):
             matched = result.matched_count
             if matched == 0:
                 raise data.new_resource_not_found_error(self._resource_by_filter(injected))
-            return matched, None
+            return int(matched)
 
         result = await maybe_await(self._collection.delete_many(injected))
         deleted = result.deleted_count
         if deleted == 0:
             raise data.new_resource_not_found_error(self._resource_by_filter(injected))
-        return deleted, None
+        return int(deleted)
 
     async def _common_replace(self, doc: T, is_upsert: bool) -> T:
         filter_ = self._audit_and_build_replace_filter(doc, is_upsert)
@@ -441,27 +437,25 @@ class CollectionRepository(Generic[P, T]):
 
     def _inject_isolation_cond(self, filter_: dict[str, Any]) -> None:
         opt = self.get_merged_repo_opt()
-        if opt.data_isolation == model_mod.DATA_ISOLATION_USER and self._supports_create_audit():
+        if opt.data_isolation is model_mod.DataIsolation.USER and self._supports_create_audit():
             user, ok = context.get_operator()
             if not ok:
-                raise data.new_validate_error("there is no user id in context")
+                raise MissingUserContextError()
             filter_["created_by"] = user
-        elif (
-            opt.data_isolation == model_mod.DATA_ISOLATION_TENANT and self._supports_tenant_audit()
-        ):
+        elif opt.data_isolation is model_mod.DataIsolation.TENANT and self._supports_tenant_audit():
             tenant_id, ok = context.get_tenant_id()
             if not ok:
-                raise data.new_validate_error("there is no tenant id in context")
+                raise MissingTenantIDContextError()
             filter_["tenant_id"] = tenant_id
-        elif opt.data_isolation == model_mod.DATA_ISOLATION_APP and self._supports_tenant_audit():
+        elif opt.data_isolation is model_mod.DataIsolation.APP and self._supports_tenant_audit():
             app_id, ok = context.get_app_id()
             if not ok:
-                raise data.new_validate_error("there is no app id in context")
+                raise MissingAppIDContextError()
             filter_["app_id"] = app_id
 
     def _inject_soft_delete_cond(self, filter_: dict[str, Any]) -> None:
         opt = self.get_merged_repo_opt()
-        if opt.soft_delete == model_mod.SOFT_DELETE_DISABLE:
+        if opt.soft_delete is model_mod.SoftDelete.DISABLE:
             return
         if self._supports_delete_audit():
             filter_["deleted_at"] = {"$exists": False}
@@ -487,7 +481,10 @@ def _dataclass_field_type(entity_type: type[Any], field_name: str) -> Any | None
     if not dataclasses.is_dataclass(entity_type):
         return None
     type_hints = get_type_hints(entity_type)
-    return type_hints.get(field_name)
+    return resolve_field_type(
+        type_hints.get(field_name),
+        generic_typevar_map(entity_type),
+    )
 
 
 def _bson_field_type(entity_type: type[Any], cursor_field: str) -> Any | None:

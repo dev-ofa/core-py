@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from core_py import data
+
+_MAX_INT64 = (1 << 63) - 1
 
 
 class SnowflakeID(str):
@@ -17,7 +17,9 @@ class SnowflakeID(str):
     code does not need numeric/string conversion at every boundary.
     """
 
-    def __new__(cls, value: int | str | SnowflakeID) -> SnowflakeID:
+    def __new__(cls, value: int | str) -> SnowflakeID:
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise data.new_validation_error("snowflake id should be an integer or decimal string")
         if isinstance(value, str):
             raw = value.strip()
             if not raw:
@@ -27,12 +29,11 @@ class SnowflakeID(str):
             except ValueError as exc:
                 raise data.new_validation_error("parse snowflake id failed", cause=exc) from exc
         else:
-            try:
-                numeric = int(value)
-            except (TypeError, ValueError) as exc:
-                raise data.new_validation_error("parse snowflake id failed", cause=exc) from exc
+            numeric = value
         if numeric < 0:
             raise data.new_validation_error("snowflake id should not be negative")
+        if numeric > _MAX_INT64:
+            raise data.new_validation_error("snowflake id exceeds int64 range")
         return str.__new__(cls, str(numeric))
 
     @property
@@ -44,19 +45,8 @@ class SnowflakeID(str):
     def __int__(self) -> int:
         return int(str(self))
 
-    def __index__(self) -> int:
-        return int(self)
-
-    def __eq__(self, other: object) -> Any:
-        if isinstance(other, int):
-            return NotImplemented
-        return str.__eq__(self, other)
-
-    def __hash__(self) -> int:
-        return str.__hash__(self)
-
     @classmethod
-    def parse(cls, value: Any) -> SnowflakeID:
-        """Parse an arbitrary numeric/string value into SnowflakeID."""
+    def parse(cls, value: int | str) -> SnowflakeID:
+        """Parse an integer or decimal string into SnowflakeID."""
 
         return cls(value)

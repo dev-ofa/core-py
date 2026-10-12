@@ -136,7 +136,7 @@ class Item(model.CreateAudit, model.UpdateAudit, model.DeleteAudit, model.Tenant
 
 async def main(collection: object) -> None:
     repo = mongox.CollectionRepository[str, Item](collection, Item).with_repo_opt(
-        model.RepoOpt(data_isolation=model.DATA_ISOLATION_TENANT)
+        model.RepoOpt(data_isolation=model.DataIsolation.TENANT)
     )
 
     with context.use_context():
@@ -184,6 +184,7 @@ make sync fmt lint type test
 ## Packaging and Publishing
 
 Packaging and publishing use `uv`.
+Release notes and migration guidance are maintained in [CHANGELOG.md](CHANGELOG.md).
 
 Build the source distribution and wheel locally:
 
@@ -197,25 +198,26 @@ The standard release path is GitHub Actions plus PyPI Trusted Publishing. The re
 
 Recommended release steps for maintainers:
 
-1. Update `[project].version` in `pyproject.toml`.
-2. Refresh `uv.lock` if needed so the local editable package version stays in sync.
-3. Run the full local verification:
+1. Update `CHANGELOG.md` with the release date, notable changes, and migration guidance.
+2. Update `[project].version` in `pyproject.toml`.
+3. Refresh `uv.lock` if needed so the local editable package version stays in sync.
+4. Run the full local verification:
 
    ```bash
    make sync fmt lint type test build
    ```
 
-4. Commit the release change and push it to `main`.
-5. Create and push an annotated release tag in the standard format `v<version>`, for example:
+5. Commit the release change and push it to `main`.
+6. Create and push an annotated release tag in the standard format `v<version>`, for example:
 
    ```bash
-   git tag -a v0.1.2 -m "Release v0.1.2"
-   git push origin v0.1.2
+   git tag -a v0.2.0 -m "Release v0.2.0"
+   git push origin v0.2.0
    ```
 
-6. Wait for the `publish` GitHub Actions workflow to finish. The workflow verifies that the tag version matches `pyproject.toml`, builds `dist/*`, runs a package metadata check, and then publishes to PyPI.
+7. Wait for the `publish` GitHub Actions workflow to finish. The workflow verifies that the tag version matches `pyproject.toml`, builds `dist/*`, runs a package metadata check, and then publishes to PyPI.
 
-Use `v0.1.2` style tags. Do not use `v.0.1.2`.
+Use `v<version>` tags such as `v0.2.0`. Do not use `v.0.2.0`.
 
 The repository also has a `ci` workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which runs lint, type check, tests, and package build on `push` and `pull_request`.
 

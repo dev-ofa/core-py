@@ -38,9 +38,10 @@ class PatchRawInput:
 def page_limit_skip(pager: Pager | None) -> tuple[int, int]:
     if pager is None:
         return 0, 0
-    page_size, page_num, _ = pager.get_page_info()
-    skip = page_size * (page_num - 1) if page_size > 0 and page_num > 0 else 0
-    return page_size, skip
+    skip = (
+        pager.page_size * (pager.page_num - 1) if pager.page_size > 0 and pager.page_num > 0 else 0
+    )
+    return pager.page_size, skip
 
 
 def sort_conf(sort: data.Sortable | None) -> list[tuple[str, int]]:

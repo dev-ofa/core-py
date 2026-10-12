@@ -67,6 +67,11 @@ class SnowflakeIDItem:
 
 
 @dataclass
+class GenericSnowflakeIDItem(model.Entity[model.SnowflakeID]):
+    name: str = ""
+
+
+@dataclass
 class BoolCursorItem:
     id: str = ""
     enabled: bool = False
@@ -192,7 +197,7 @@ async def test_collection_lib_create_and_find_with_repo_rules() -> None:
         _seed_context()
         collection = _FakeCollection()
         lib = mongox.CollectionRepository(collection, Item).with_repo_opt(
-            model.RepoOpt(data_isolation=model.DATA_ISOLATION_TENANT)
+            model.RepoOpt(data_isolation=model.DataIsolation.TENANT)
         )
         repo: model.Repo[str, Item] = lib
 
@@ -214,16 +219,18 @@ async def test_collection_lib_audit_support_uses_method_contract() -> None:
         _seed_context()
         collection = _FakeCollection()
         lib = mongox.CollectionRepository(collection, ContractAuditItem).with_repo_opt(
-            model.RepoOpt(data_isolation=model.DATA_ISOLATION_TENANT)
+            model.RepoOpt(data_isolation=model.DataIsolation.TENANT)
         )
 
         created = await lib.create(ContractAuditItem(id="i-1", name="first"))
         collection.insert_one({"_id": "i-2", "name": "other", "tenant_id": "other-tenant"})
         rows = await lib.find({})
-        await lib.delete(created)
+        deleted_count = await lib.batch_delete_by_ids([created.id])
 
         raw = collection.find_one({"_id": "i-1"})
         assert [row.id for row in rows] == ["i-1"]
+        assert deleted_count == 1
+        assert await lib.batch_delete_by_ids([]) == 0
         assert raw is not None
         assert raw["created_by"] == "user-1"
         assert raw["tenant_id"] == "tenant-1"
@@ -353,9 +360,7 @@ async def test_collection_lib_feed_query_uses_cursor_and_over_fetch() -> None:
     collection.insert_one(
         {"_id": "i-1", "name": "alpha", "created_at": base + timedelta(seconds=1)}
     )
-    collection.insert_one(
-        {"_id": "i-2", "name": "beta", "created_at": base + timedelta(seconds=2)}
-    )
+    collection.insert_one({"_id": "i-2", "name": "beta", "created_at": base + timedelta(seconds=2)})
     collection.insert_one(
         {"_id": "i-3", "name": "gamma", "created_at": base + timedelta(seconds=3)}
     )
@@ -492,6 +497,35 @@ async def test_collection_lib_feed_query_parses_snowflake_id_token() -> None:
 
 
 @pytest.mark.asyncio
+async def test_collection_lib_feed_query_parses_generic_snowflake_id_token() -> None:
+    collection = _FakeCollection()
+    collection.insert_one({"_id": 623949464310157349, "name": "alpha"})
+    collection.insert_one({"_id": 623949464310157350, "name": "beta"})
+    collection.insert_one({"_id": 623949464310157351, "name": "gamma"})
+    lib = mongox.CollectionRepository(collection, GenericSnowflakeIDItem)
+
+    first_page = await lib.feed_query(
+        mongox.FeedQueryInput(
+            pager=model.Pager(page_size=2),
+            is_descending=True,
+        )
+    )
+    second_page = await lib.feed_query(
+        mongox.FeedQueryInput(
+            pager=model.Pager(page_size=2, page_token=first_page.next_page_token),
+            is_descending=True,
+        )
+    )
+
+    assert [row.id for row in first_page.rows] == [
+        model.SnowflakeID(623949464310157351),
+        model.SnowflakeID(623949464310157350),
+    ]
+    assert first_page.next_page_token == "623949464310157350"
+    assert [row.id for row in second_page.rows] == [model.SnowflakeID(623949464310157349)]
+
+
+@pytest.mark.asyncio
 async def test_collection_lib_codec_supports_bson_metadata() -> None:
     with context.use_context():
         _seed_context()
@@ -567,18 +601,33 @@ async def test_collection_lib_patch_raw_encodes_dataclass_values() -> None:
     assert raw["items"] == [{"note_text": "one"}]
 
 
+@pytest.mark.parametrize(
+    ("isolation", "error_type", "context_name"),
+    [
+        (model.DataIsolation.USER, model.MissingUserContextError, "user"),
+        (model.DataIsolation.TENANT, model.MissingTenantIDContextError, "tenant_id"),
+        (model.DataIsolation.APP, model.MissingAppIDContextError, "app_id"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_collection_lib_reports_structured_error_when_isolation_context_is_missing() -> None:
-    context.clear_current_context()
-    collection = _FakeCollection()
-    lib = mongox.CollectionRepository(collection, Item).with_repo_opt(
-        model.RepoOpt(data_isolation=model.DATA_ISOLATION_TENANT)
-    )
+async def test_collection_lib_reports_specific_missing_isolation_context(
+    isolation: model.DataIsolation,
+    error_type: type[model.MissingContextError],
+    context_name: str,
+) -> None:
+    with context.use_context({}):
+        collection = _FakeCollection()
+        lib = mongox.CollectionRepository(collection, Item).with_repo_opt(
+            model.RepoOpt(data_isolation=isolation)
+        )
 
-    with pytest.raises(data.ValidationError) as exc_info:
-        await lib.find({})
+        with pytest.raises(error_type) as exc_info:
+            await lib.find({})
 
-    assert exc_info.value.message == "there is no tenant id in context"
+    assert isinstance(exc_info.value, data.ValidationError)
+    assert data.code_of(exc_info.value) == data.ERR_CODE_VALIDATE
+    assert exc_info.value.context_name == context_name
+    assert exc_info.value.message == (f"there is no {context_name.replace('_', ' ')} in context")
 
 
 @pytest.mark.asyncio
@@ -607,17 +656,17 @@ async def test_collection_lib_applies_user_tenant_and_app_isolation() -> None:
         _seed_context()
         user_rows = (
             await mongox.CollectionRepository(collection, Item)
-            .with_repo_opt(model.RepoOpt(data_isolation=model.DATA_ISOLATION_USER))
+            .with_repo_opt(model.RepoOpt(data_isolation=model.DataIsolation.USER))
             .find({})
         )
         tenant_rows = (
             await mongox.CollectionRepository(collection, Item)
-            .with_repo_opt(model.RepoOpt(data_isolation=model.DATA_ISOLATION_TENANT))
+            .with_repo_opt(model.RepoOpt(data_isolation=model.DataIsolation.TENANT))
             .find({})
         )
         app_rows = (
             await mongox.CollectionRepository(collection, Item)
-            .with_repo_opt(model.RepoOpt(data_isolation=model.DATA_ISOLATION_APP))
+            .with_repo_opt(model.RepoOpt(data_isolation=model.DataIsolation.APP))
             .find({})
         )
 
@@ -633,7 +682,7 @@ async def test_collection_lib_without_entity_type_keeps_raw_collection_behavior(
     collection.insert_one({"_id": "i-1", "tenant_id": "tenant-1"})
     lib: mongox.CollectionRepository[Any, Any] = mongox.CollectionRepository(
         collection
-    ).with_repo_opt(model.RepoOpt(data_isolation=model.DATA_ISOLATION_TENANT))
+    ).with_repo_opt(model.RepoOpt(data_isolation=model.DataIsolation.TENANT))
 
     rows = await lib.find({})
 
@@ -644,6 +693,7 @@ def _seed_context() -> None:
     context.set_operator("user-1")
     context.set_tenant_id("tenant-1")
     context.set_app_id("app-1")
+
 
 def _matches(doc: dict[str, Any], filter_: dict[str, Any]) -> bool:
     if "$and" in filter_:

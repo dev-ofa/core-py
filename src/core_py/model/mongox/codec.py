@@ -57,15 +57,12 @@ def to_bson_value(value: Any, id_key: str = "_id") -> Any:
 def decode_document(entity_type: type[Any] | None, doc: Any, id_key: str) -> Any:
     if entity_type is None or not isinstance(doc, dict):
         return doc
-    try:
-        if dataclasses.is_dataclass(entity_type):
-            return decode_dataclass(entity_type, doc, id_key)
-        payload = dict(doc)
-        if id_key in payload:
-            payload["id"] = payload.pop(id_key)
-        return entity_type(**payload)
-    except TypeError:
-        return doc
+    if dataclasses.is_dataclass(entity_type):
+        return decode_dataclass(entity_type, doc, id_key)
+    payload = dict(doc)
+    if id_key in payload:
+        payload["id"] = payload.pop(id_key)
+    return entity_type(**payload)
 
 
 def get_id(doc: Any) -> Any:
