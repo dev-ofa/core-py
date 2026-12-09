@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] - 2026-10-08
+## [0.2.0] - 2026-12-09
 
 ### Added
 
@@ -35,6 +35,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Kept Snowflake ID equality and hashing consistent with its string value.
 - Made the enabled soft-delete option explicit so context-level configuration
   is not lost during option merging.
+- Prevented repository option setters from mutating options inherited by nested
+  context scopes and child async tasks.
 
 ### Migration
 

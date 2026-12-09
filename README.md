@@ -40,6 +40,11 @@ The collection must provide `find`, `find_one`, `count_documents`, `insert_one`,
 `delete_many`. `page_query` and `feed_query` use `model.Pager`; `page_query` sort
 input uses `data.Sortable`.
 
+Repository option setters replace the current context's `RepoOpt` without
+mutating inherited options. Nested `context.use_context()` scopes and child
+async tasks can override repository options independently; callers do not need
+to copy `RepoOpt` before calling these setters. Other option fields are preserved.
+
 ## Quick Start
 
 ```python

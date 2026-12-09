@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
@@ -97,33 +97,25 @@ def _set_repo_opt(opt: RepoOpt) -> None:
 
 
 def set_repo_data_isolation(data_isolation: DataIsolation) -> None:
-    opt = repo_opt_or_new()
-    opt.data_isolation = DataIsolation(data_isolation)
-    _set_repo_opt(opt)
+    _set_repo_opt(replace(repo_opt_or_new(), data_isolation=DataIsolation(data_isolation)))
 
 
 def set_repo_deploy_isolation(deploy_isolation: DeployIsolation) -> None:
-    opt = repo_opt_or_new()
-    opt.deploy_isolation = DeployIsolation(deploy_isolation)
-    _set_repo_opt(opt)
+    _set_repo_opt(replace(repo_opt_or_new(), deploy_isolation=DeployIsolation(deploy_isolation)))
 
 
 def set_repo_update_run_context(update_run_context: UpdateRunContext) -> None:
-    opt = repo_opt_or_new()
-    opt.update_run_context = UpdateRunContext(update_run_context)
-    _set_repo_opt(opt)
+    _set_repo_opt(
+        replace(repo_opt_or_new(), update_run_context=UpdateRunContext(update_run_context))
+    )
 
 
 def set_soft_delete(soft_delete: SoftDelete) -> None:
-    opt = repo_opt_or_new()
-    opt.soft_delete = SoftDelete(soft_delete)
-    _set_repo_opt(opt)
+    _set_repo_opt(replace(repo_opt_or_new(), soft_delete=SoftDelete(soft_delete)))
 
 
 def set_fixed_strategy(fixed_strategy: FixedStrategy) -> None:
-    opt = repo_opt_or_new()
-    opt.try_fix_sync_delay = FixedStrategy(fixed_strategy)
-    _set_repo_opt(opt)
+    _set_repo_opt(replace(repo_opt_or_new(), try_fix_sync_delay=FixedStrategy(fixed_strategy)))
 
 
 def merge_repo_opt(merge: RepoOpt | None) -> RepoOpt:
