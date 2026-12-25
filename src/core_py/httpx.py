@@ -432,6 +432,8 @@ class Agent:
         self.retry_status_codes: list[int] = []
         self.retry_opt: RetryOpt | None = None
         self.timeout_quota = DEFAULT_TIMEOUT_QUOTA
+        self.cap_transport = False
+        self.propagate_headers = True
         self.redirect_limit: int | None = None
         self.service = ServiceOptions()
         self._ops = list(ops)
@@ -452,31 +454,25 @@ class Agent:
             self._deadline = self._init_deadline()
 
     async def do(self) -> None:
+        await self.do_response()
+
+    async def do_response(self) -> Response:
         try:
             await self.init()
         except Exception as exc:
             raise CallError(self.method, self.url, "", exc) from exc
-        if not self.retry_opt:
-            await self._do_http()
-            return
-        attempts = self._retry_attempts()
-        if not self._can_retry_method():
-            attempts = 1
-        last_err: Exception | None = None
-        for attempt in range(1, attempts + 1):
+        attempts = self._retry_attempts() if self.retry_opt and self._can_retry_method() else 1
+        for attempt in range(1, attempts):
             try:
-                await self._do_http()
-                return
+                return await self._do_http()
             except Exception as exc:
-                last_err = exc
-                if attempt == attempts or not self._should_retry(exc):
+                if not self._should_retry(exc):
                     raise
                 delay = self._retry_delay(attempt)
                 if self._deadline and time.time() + delay >= self._deadline:
                     raise
                 await asyncio.sleep(delay)
-        if last_err:
-            raise last_err
+        return await self._do_http()
 
     async def do_stream(self) -> StreamResponse:
         try:
@@ -515,18 +511,22 @@ class Agent:
         req = PreparedRequest(self.method, self.url)
         for handler in self.req_pre_handlers:
             req = await maybe_await(handler(req))
-        request_id = inject_trace_headers(req.headers, self._deadline)
+        request_id = inject_trace_headers(
+            req.headers, self._deadline, propagate=self.propagate_headers
+        )
         if self.service.enable_discovery:
-            trace_id = req.headers.get(HEADER_TRACE_ID, "")
+            trace_id, _ = context.get_trace_id()
             req.host = _request_host(req.url)
             req.url = await resolve_url(req.url, self.service, trace_id, request_id)
             if req.host:
                 req.headers["Host"] = req.host
         if self._deadline:
             req.timeout = max(0.001, self._deadline - time.time())
+            if self.cap_transport:
+                req.timeout = min(req.timeout, self.timeout_quota)
         return req, request_id
 
-    async def _do_http(self) -> None:
+    async def _do_http(self) -> Response:
         with context.use_context():
             req: PreparedRequest | None = None
             request_id = ""
@@ -551,6 +551,7 @@ class Agent:
                 if self.resp_handler:
                     await maybe_await(self.resp_handler.handle_response(resp, self.resp_wrapper))
                 self._log_end(req, resp.status_code, start, None)
+                return resp
             except Exception as exc:
                 err: Exception = exc
                 if _is_retryable_network_error(exc):
@@ -612,7 +613,7 @@ class Agent:
                 return Response(exc.code, _header_dict(exc.headers), body, exc.url)
 
         async with _httpx_lib.AsyncClient(
-            follow_redirects=True,
+            follow_redirects=self.redirect_limit != 0,
             max_redirects=self.redirect_limit if self.redirect_limit is not None else 20,
             timeout=req.timeout,
         ) as client:
@@ -649,7 +650,7 @@ class Agent:
                 )
 
         client = _httpx_lib.AsyncClient(
-            follow_redirects=True,
+            follow_redirects=self.redirect_limit != 0,
             max_redirects=self.redirect_limit if self.redirect_limit is not None else 20,
             timeout=req.timeout,
         )
@@ -799,19 +800,21 @@ def ensure_trace_context() -> str:
     return trace_id
 
 
-def inject_trace_headers(headers: dict[str, str], deadline: float | None = None) -> str:
+def inject_trace_headers(
+    headers: dict[str, str], deadline: float | None = None, *, propagate: bool = True
+) -> str:
     trace_id = ensure_trace_context()
     request_id = trace.new_request_id()
     context.set_request_id(request_id)
-    headers.update(context.pass_headers())
-    headers[HEADER_TRACE_ID] = trace_id
-    headers[HEADER_REQUEST_ID] = request_id
-    if deadline is not None:
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            raise TimeoutBudgetExhaustedError("httpx: timeout budget exhausted")
-        remaining_ms = str(int(remaining * 1000))
-        headers[HEADER_REMAINING_TIMEOUT_MS] = remaining_ms
+    remaining = deadline - time.time() if deadline is not None else None
+    if remaining is not None and remaining <= 0:
+        raise TimeoutBudgetExhaustedError("httpx: timeout budget exhausted")
+    if propagate:
+        headers.update(context.pass_headers())
+        headers[HEADER_TRACE_ID] = trace_id
+        headers[HEADER_REQUEST_ID] = request_id
+        if remaining is not None:
+            headers[HEADER_REMAINING_TIMEOUT_MS] = str(int(remaining * 1000))
     return request_id
 
 
@@ -966,9 +969,10 @@ def retry_status_codes(codes: list[int]) -> AgentOp:
     return op
 
 
-def timeout_quota(seconds: float) -> AgentOp:
+def timeout_quota(seconds: float, *, cap_transport: bool = False) -> AgentOp:
     def op(agent: Agent) -> None:
         agent.timeout_quota = seconds
+        agent.cap_transport = cap_transport
 
     return op
 
@@ -983,6 +987,15 @@ def max_redirects(limit: int) -> AgentOp:
 def service(opt: ServiceOptions) -> AgentOp:
     def op(agent: Agent) -> None:
         agent.service = opt
+
+    return op
+
+
+def propagate_headers(enabled: bool) -> AgentOp:
+    """控制本次请求是否自动携带 OFA 头，不改变本地日志上下文和超时预算。"""
+
+    def op(agent: Agent) -> None:
+        agent.propagate_headers = enabled
 
     return op
 

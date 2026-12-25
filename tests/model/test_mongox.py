@@ -192,6 +192,35 @@ class _FakeCollection:
 
 
 @pytest.mark.asyncio
+async def test_inject_cond_scopes_native_queries_without_mutating_input() -> None:
+    with context.use_context():
+        _seed_context()
+        collection = _FakeCollection()
+        lib = mongox.CollectionRepository[str, Item](collection, Item).with_repo_opt(
+            model.RepoOpt(data_isolation=model.DataIsolation.TENANT)
+        )
+        await lib.create(Item(id="visible", name="first"))
+        deleted = await lib.create(Item(id="deleted", name="first"))
+        await lib.delete(deleted)
+        collection.insert_one({"_id": "foreign", "name": "first", "tenant_id": "other"})
+        filter_: dict[str, Any] = {"name": "first", "tenant_id": "other"}
+
+        injected = lib.inject_cond(filter_)
+
+        assert injected == {
+            "name": "first",
+            "tenant_id": "tenant-1",
+            "deleted_at": {"$exists": False},
+        }
+        assert [row["_id"] for row in collection.find(injected)] == ["visible"]
+        assert filter_ == {"name": "first", "tenant_id": "other"}
+        assert lib.inject_cond() == {
+            "tenant_id": "tenant-1",
+            "deleted_at": {"$exists": False},
+        }
+
+
+@pytest.mark.asyncio
 async def test_collection_lib_create_and_find_with_repo_rules() -> None:
     with context.use_context():
         _seed_context()

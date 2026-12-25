@@ -40,6 +40,12 @@ The collection must provide `find`, `find_one`, `count_documents`, `insert_one`,
 `delete_many`. `page_query` and `feed_query` use `model.Pager`; `page_query` sort
 input uses `data.Sortable`.
 
+`inject_cond(filter_=None)` returns a new BSON filter containing the current
+repository's isolation and soft-delete conditions without mutating the input.
+Custom read queries can use this filter with a native collection. The calling
+module owns pipeline construction, execution, and result mapping, including
+where each collection's conditions belong in cross-collection queries.
+
 Repository option setters replace the current context's `RepoOpt` without
 mutating inherited options. Nested `context.use_context()` scopes and child
 async tasks can override repository options independently; callers do not need
@@ -94,6 +100,18 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+By default, `httpx` forwards OFA context headers. For an external API, use
+`await httpx.post(url, httpx.propagate_headers(False)).do()` to skip automatic
+`ofa-pass-*` and `ofa-direct-*` headers for that request. Explicit headers,
+local trace and request IDs in logs, and the local timeout budget are unchanged.
+The same option applies to `do_stream()`.
+
+Use `await agent.do_response()` when a provider's protocol needs the buffered
+response status, headers or body. It uses the same status checks, handlers and
+logging as `do()`. To cap the HTTP transport timeout even when an upstream
+deadline is longer, pass `httpx.timeout_quota(seconds, cap_transport=True)`.
+The propagated deadline is unaffected.
 
 ```python
 import asyncio

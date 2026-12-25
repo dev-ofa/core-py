@@ -4,6 +4,7 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from typing import Any
+from urllib.request import Request
 
 import pytest
 
@@ -109,6 +110,41 @@ async def test_httpx_injects_trace_headers() -> None:
     finally:
         server.shutdown()
         thread.join(timeout=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "stream"])
+async def test_disable_header_propagation_keeps_local_trace_and_timeout(
+    stream: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Provider:
+        def open(self, request: Request, *, timeout: float) -> BytesIO:
+            assert {k.lower(): v for k, v in request.header_items()} == {"x-api-id": "provider-id"}
+            assert 0 < timeout <= 2
+            return BytesIO(b"ok")
+
+    with context.use_context({}):
+        context.set_trace_id("trace-parent")
+        context.set_request_id("req-parent")
+        context.set_operator("user-1")
+        context.set_pass_value("custom", "internal")
+        context.set_request_deadline(time.time() + 2)
+        agent = httpx.get(
+            "https://provider.test/voice",
+            httpx.set_header({"X-Api-Id": "provider-id"}),
+            httpx.propagate_headers(False),
+            httpx.url_opener(Provider()),
+        )
+        if stream:
+            async with await agent.do_stream() as response:
+                assert await response.body.read() == b"ok"
+        else:
+            await agent.do()
+        assert context.get_request_id() == ("req-parent", True)
+
+    start, end = [r for r in caplog.records if r.getMessage().startswith("httpx request ")]
+    assert start.trace_id == end.trace_id == "trace-parent"
+    assert start.request_id == end.request_id and start.request_id.startswith("req_")
 
 
 @pytest.mark.asyncio
@@ -718,6 +754,55 @@ async def test_httpx_explicit_timeout_quota_keeps_inherited_deadline() -> None:
     remaining_timeout_ms = int(captured_headers[httpx.HEADER_REMAINING_TIMEOUT_MS])
     assert remaining_timeout_ms > 500
     assert remaining_timeout_ms <= 1000
+
+
+@pytest.mark.asyncio
+async def test_transport_cap_keeps_inherited_budget_and_returns_buffered_response() -> None:
+    payload: dict[str, str] = {}
+    agent = httpx.get(
+        "http://example.test/ping",
+        httpx.timeout_quota(0.1, cap_transport=True),
+        httpx.json_resp(payload),
+    )
+
+    async def send(req: httpx.PreparedRequest) -> httpx.Response:
+        assert req.timeout == 0.1
+        assert 100 < int(req.headers[httpx.HEADER_REMAINING_TIMEOUT_MS]) <= 30_000
+        return httpx.Response(200, {"X-Provider": "ok"}, b'{"name":"sample"}', req.url)
+
+    agent._send_request = send  # type: ignore[method-assign]
+    with context.use_context({}):
+        context.set_request_deadline(time.time() + 30)
+        response = await agent.do_response()
+    assert response.headers["X-Provider"] == "ok"
+    assert response.json() == payload == {"name": "sample"}
+
+
+@pytest.mark.asyncio
+async def test_zero_redirect_limit_exposes_first_response() -> None:
+    paths: list[str] = []
+
+    class Redirect(Handler):
+        def do_GET(self) -> None:
+            paths.append(self.path)
+            self.send_response(307)
+            self.send_header("Location", "/other")
+            self.end_headers()
+
+    with HTTPServer(("127.0.0.1", 0), Redirect) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/first"
+            opts = (httpx.max_redirects(0), httpx.expected_status_codes([307]))
+            buffered = await httpx.get(url, *opts).do_response()
+            assert buffered.headers["Location"] == "/other"
+            async with await httpx.get(url, *opts).do_stream() as stream:
+                assert stream.status_code == buffered.status_code == 307
+            assert paths == ["/first", "/first"]
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 @pytest.mark.asyncio

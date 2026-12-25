@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-25
+
+### Added
+
+- Exposed `mongox.CollectionRepository.inject_cond(filter_=None)` so native MongoDB
+  queries can reuse the repository's isolation and soft-delete conditions without
+  modifying the input filter.
+- `httpx.propagate_headers(False)` disables automatic OFA headers for individual HTTP requests.
+- `httpx.Agent.do_response()` returns the buffered response after normal status checks and handlers.
+- `httpx.timeout_quota(seconds, cap_transport=True)` also caps the transport timeout under an inherited deadline.
+
+### Fixed
+
+- With the default HTTP transport, `max_redirects(0)` now returns the first redirect response for status handling without following its location.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
